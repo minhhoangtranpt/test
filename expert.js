@@ -823,6 +823,20 @@ function startRealtimeListeners() {
       }
       state.activeDraftVersionId = nextVerId;
       if (state.currentUser) smartRefreshUI();
+    },
+    (err) => console.error('Forward synthesis snapshot error:', err)
+  );
+
+  // 4. Lắng nghe bản nháp đánh giá cá nhân của chuyên gia (tách theo từng phiên bản tổng hợp)
+  const unsubDraft = onSnapshot(
+    getExpertDraftDoc(myKey),
+    (snap) => {
+      state.expertDraftDocData = snap.exists() ? (snap.data() || null) : null;
+      if (state.currentUser) smartRefreshUI();
+    },
+    (err) => console.error('My expert draft snapshot error:', err)
+  );
+
   // 5. Lắng nghe lịch sử nộp (phiếu đánh giá của chuyên gia + bản dịch xuôi & dịch ngược tham chiếu)
   const unsubHistory = onSnapshot(
     getSubmissionHistoryCol(),
@@ -932,6 +946,40 @@ function getLatestSubmissionsByTranslator(list) {
 }
 
 function getCurrentSynthesisVersionMeta() {
+  if (!hasPublishedForwardSynthesis()) return null;
+  const syn = state.forwardSynthesis;
+  const versionId = String(
+    syn.latestVersionId ||
+    (syn.publishedAt ? `pub_${syn.publishedAt}` : 'v1')
+  ).trim();
+  const versionNumber = syn.latestVersionNumber ? Number(syn.latestVersionNumber) : null;
+  const publishedAt = syn.publishedAt || '';
+  return {
+    versionId,
+    versionNumber,
+    publishedAt,
+    publishedItems: syn.publishedItems || {}
+  };
+}
+
+function doesMySubmissionMatchCurrentVersion(sub) {
+  const meta = getCurrentSynthesisVersionMeta();
+  if (!sub || !meta) return false;
+  if (sub.synthesisVersionId) {
+    return String(sub.synthesisVersionId).trim() === meta.versionId;
+  }
+  if (sub.synthesisVersionNumber && meta.versionNumber) {
+    return Number(sub.synthesisVersionNumber) === Number(meta.versionNumber);
+  }
+  const orderedIds = getOrderedItemIds();
+  if (!sub.snapshot || orderedIds.length === 0) return false;
+  return orderedIds.every(id => {
+    const pubTxt = stripLeadingNumber((meta.publishedItems[id] && meta.publishedItems[id].text) || '').trim();
+    const snapTxt = stripLeadingNumber((sub.snapshot[id] && sub.snapshot[id].vietnamese) || '').trim();
+    return pubTxt === snapTxt;
+  });
+}
+
 // Lấy đầy đủ nội dung các cột cho 1 mục (Bản gốc, Dịch xuôi 1-2, Dịch ngược 1-2, Dịch xuôi tổng hợp)
 function getRowTexts(itemId, cachedForwardSubs = null, cachedBackSubs = null) {
   const item = state.items[itemId] || {};
@@ -1197,6 +1245,8 @@ function updateLiveEvaluationSummaryUI() {
         ? 'Gửi kết quả đánh giá cho Điều phối viên'
         : 'Cần chấm đủ 24 mục và điền đủ góp ý cho các mục 1–3 điểm trước khi gửi');
   }
+}
+
 function selectScore(itemId, criterion, scoreVal) {
   if (!getCurrentSynthesisVersionMeta()) {
     showToast('Chờ Điều phối viên đồng bộ Bản dịch xuôi tổng hợp trước khi chấm điểm.', 'error');
