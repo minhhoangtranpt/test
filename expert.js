@@ -51,12 +51,12 @@ const ALLOWED_COORDINATOR_EMAILS = [
   'nghiencuukhoahoc.ltv@gmail.com'
 ];
 
-// Bảng hướng dẫn chấm điểm 1–4 theo đúng chuẩn yêu cầu
+// Bảng hướng dẫn chấm điểm 1–4 theo 2 tiêu chí: Tính liên quan & Tính rõ ràng
 const SCORE_RUBRIC = [
   {
     score: 1,
-    level: 'Không phù hợp',
-    meaning: 'Bản dịch sai nghĩa hoặc làm mất hoàn toàn nội dung của bản gốc; phải dịch lại.',
+    relevance: 'Không liên quan',
+    clarity: 'Không rõ ràng',
     requiresComment: true,
     activeClass: 'bg-rose-600 text-white border-rose-700 ring-2 ring-rose-200 shadow-sm',
     idleClass: 'bg-white text-rose-700 border-rose-200 hover:bg-rose-50',
@@ -64,8 +64,8 @@ const SCORE_RUBRIC = [
   },
   {
     score: 2,
-    level: 'Ít phù hợp',
-    meaning: 'Truyền tải được một phần ý nghĩa nhưng còn sai lệch/mơ hồ; cần chỉnh sửa đáng kể.',
+    relevance: 'Cần chỉnh sửa nhiều',
+    clarity: 'Cần chỉnh sửa nhiều',
     requiresComment: true,
     activeClass: 'bg-amber-500 text-white border-amber-600 ring-2 ring-amber-200 shadow-sm',
     idleClass: 'bg-white text-amber-800 border-amber-200 hover:bg-amber-50',
@@ -73,8 +73,8 @@ const SCORE_RUBRIC = [
   },
   {
     score: 3,
-    level: 'Phù hợp',
-    meaning: 'Truyền tải đúng ý nghĩa, chỉ cần chỉnh sửa nhỏ về từ ngữ hoặc cách diễn đạt.',
+    relevance: 'Có liên quan nhưng cần chỉnh sửa ít',
+    clarity: 'Rõ ràng nhưng cần chỉnh sửa ít',
     requiresComment: true,
     activeClass: 'bg-sky-600 text-white border-sky-700 ring-2 ring-sky-200 shadow-sm',
     idleClass: 'bg-white text-sky-800 border-sky-200 hover:bg-sky-50',
@@ -82,8 +82,8 @@ const SCORE_RUBRIC = [
   },
   {
     score: 4,
-    level: 'Rất phù hợp',
-    meaning: 'Tương đương hoàn toàn với bản gốc về ngữ nghĩa, ngữ dụng và văn hoá; không cần chỉnh sửa.',
+    relevance: 'Rất liên quan',
+    clarity: 'Rất rõ ràng',
     requiresComment: false,
     activeClass: 'bg-emerald-600 text-white border-emerald-700 ring-2 ring-emerald-200 shadow-sm',
     idleClass: 'bg-white text-emerald-800 border-emerald-200 hover:bg-emerald-50',
@@ -153,9 +153,11 @@ const state = {
   guideOpen: true,
   items: createEmptyItemsMap(),
   forwardSynthesis: null,   // Bản dịch xuôi tổng hợp từ beaton_meta/forward_synthesis
+  forwardSubmissions: [],   // Danh sách bản dịch xuôi đã gửi (để hiển thị Bản dịch xuôi 1, 2)
+  backSubmissions: [],      // Danh sách bản dịch ngược đã gửi (để hiển thị Bản dịch ngược 1, 2)
   expertDraftDocData: null, // Toàn bộ tài liệu nháp của chuyên gia (tách theo từng phiên bản)
   activeDraftVersionId: '', // Mã phiên bản tổng hợp đang đánh giá hiện tại
-  localEvalDrafts: {},      // { [itemId]: { score?, comment? } }
+  localEvalDrafts: {},      // { [itemId]: { clarityScore?, relevanceScore?, comment? } }
   mySubmittedEvaluations: [] // Lịch sử các lần gửi đánh giá của chính chuyên gia
 };
 
@@ -746,6 +748,8 @@ async function handleLogout() {
   pendingProfileUser = null;
   state.currentUser = null;
   state.forwardSynthesis = null;
+  state.forwardSubmissions = [];
+  state.backSubmissions = [];
   state.expertDraftDocData = null;
   state.activeDraftVersionId = '';
   state.localEvalDrafts = {};
@@ -819,40 +823,40 @@ function startRealtimeListeners() {
       }
       state.activeDraftVersionId = nextVerId;
       if (state.currentUser) smartRefreshUI();
-    },
-    (err) => console.error('Forward synthesis snapshot error:', err)
-  );
-
-  // 4. Lắng nghe bản nháp đánh giá của chính chuyên gia
-  const unsubDraft = onSnapshot(
-    getExpertDraftDoc(myKey),
-    (snap) => {
-      state.expertDraftDocData = snap.exists() ? (snap.data() || null) : null;
-      if (state.currentUser) smartRefreshUI();
-    },
-    (err) => console.error('My expert draft snapshot error:', err)
-  );
-
-  // 5. Lắng nghe lịch sử phiếu đánh giá đã gửi của chính chuyên gia
+  // 5. Lắng nghe lịch sử nộp (phiếu đánh giá của chuyên gia + bản dịch xuôi & dịch ngược tham chiếu)
   const unsubHistory = onSnapshot(
     getSubmissionHistoryCol(),
     (snap) => {
-      const list = [];
+      const myEvalList = [];
+      const fwdList = [];
+      const bckList = [];
+
       snap.forEach(d => {
         const rec = { id: d.id, ...d.data() };
         const rk = String(rec.roleKey || '').trim().toLowerCase();
-        if (rk !== 'expert_forward' && rk !== 'expert') return;
-
         const recEmail = String(rec.submittedByEmail || '').trim().toLowerCase();
-        const isMine =
-          (rec.expertKey && (rec.expertKey === myKey || rec.expertKey === fbUser.uid)) ||
-          (rec.submittedByUid && rec.submittedByUid === fbUser.uid) ||
-          (recEmail && myEmail && recEmail === myEmail);
 
-        if (isMine) list.push(rec);
+        if (rk === 'expert_forward' || rk === 'expert') {
+          const isMine =
+            (rec.expertKey && (rec.expertKey === myKey || rec.expertKey === fbUser.uid)) ||
+            (rec.submittedByUid && rec.submittedByUid === fbUser.uid) ||
+            (recEmail && myEmail && recEmail === myEmail);
+          if (isMine) myEvalList.push(rec);
+        } else if (rk === 'back' || rk === 'bt1' || rk === 'bt2') {
+          if (!isAllowedCoordinatorEmail(recEmail)) bckList.push(rec);
+        } else {
+          if (!isAllowedCoordinatorEmail(recEmail)) fwdList.push(rec);
+        }
       });
-      list.sort((a, b) => getTimestampMs(b.serverTimestamp || b.submittedAt) - getTimestampMs(a.serverTimestamp || a.submittedAt));
-      state.mySubmittedEvaluations = list;
+
+      const sortDesc = (a, b) => getTimestampMs(b.serverTimestamp || b.submittedAt) - getTimestampMs(a.serverTimestamp || a.submittedAt);
+      myEvalList.sort(sortDesc);
+      fwdList.sort(sortDesc);
+      bckList.sort(sortDesc);
+
+      state.mySubmittedEvaluations = myEvalList;
+      state.forwardSubmissions = fwdList;
+      state.backSubmissions = bckList;
 
       if (state.currentUser) {
         smartRefreshUI();
@@ -890,7 +894,7 @@ function smartRefreshUI() {
 }
 
 // ============================================================================
-// 6. NGUỒN BẢN DỊCH XUÔI TỔNG HỢP TỪ ĐIỀU PHỐI VIÊN (CHỈ HIỆN KHI ĐÃ ĐỒNG BỘ)
+// 6. NGUỒN BẢN GỐC, DỊCH XUÔI 1–2, DỊCH NGƯỢC 1–2 & BẢN TỔNG HỢP TỪ ĐIỀU PHỐI VIÊN
 // ============================================================================
 function hasPublishedForwardSynthesis() {
   const syn = state.forwardSynthesis;
@@ -902,59 +906,70 @@ function hasPublishedForwardSynthesis() {
   );
 }
 
-function getCurrentSynthesisVersionMeta() {
-  if (!hasPublishedForwardSynthesis()) return null;
-  const syn = state.forwardSynthesis;
-  const versionId = String(syn.latestVersionId || '').trim()
-    || (syn.publishedAt ? `pub_${syn.publishedAt}` : 'legacy_v1');
-  const versionNumber = syn.latestVersionNumber ? Number(syn.latestVersionNumber) : null;
-  return {
-    versionId,
-    versionNumber,
-    publishedAt: syn.publishedAt || ''
-  };
-}
-
-function doesMySubmissionMatchCurrentVersion(sub) {
-  const meta = getCurrentSynthesisVersionMeta();
-  if (!sub || !meta) return false;
-  if (sub.synthesisVersionId) {
-    return String(sub.synthesisVersionId).trim() === meta.versionId;
-  }
-  if (sub.synthesisVersionNumber && meta.versionNumber) {
-    return Number(sub.synthesisVersionNumber) === Number(meta.versionNumber);
-  }
-  const pubMs = getTimestampMs(meta.publishedAt);
-  const subMs = getTimestampMs(sub.serverTimestamp || sub.submittedAt);
-  if (meta.versionNumber && meta.versionNumber > 1 && pubMs > 0 && subMs > 0 && subMs < pubMs) {
-    return false;
-  }
-  const synItems = (state.forwardSynthesis && state.forwardSynthesis.publishedItems) || {};
-  return getOrderedItemIds().every(id => {
-    const pubTxt = stripLeadingNumber((synItems[id] && synItems[id].text) || '').trim();
-    const snapTxt = stripLeadingNumber((sub.snapshot && sub.snapshot[id] && sub.snapshot[id].vietnamese) || '').trim();
-    return pubTxt === snapTxt;
+// Lấy bản mới nhất của từng dịch giả (giữ cố định thứ tự 1, 2... theo thời điểm gửi đầu tiên)
+function getLatestSubmissionsByTranslator(list) {
+  const byTranslator = new Map();
+  (list || []).forEach(sub => {
+    const key = String(sub.submittedByEmail || '').trim().toLowerCase()
+      || String(sub.translatorKey || '').trim()
+      || String(sub.submittedByUid || '').trim()
+      || sub.id;
+    const ms = getTimestampMs(sub.serverTimestamp || sub.submittedAt);
+    if (!byTranslator.has(key)) {
+      byTranslator.set(key, { firstMs: ms, latestMs: ms, latestSub: sub });
+    } else {
+      const entry = byTranslator.get(key);
+      if (ms > 0 && (entry.firstMs === 0 || ms < entry.firstMs)) entry.firstMs = ms;
+      if (ms >= entry.latestMs) {
+        entry.latestMs = ms;
+        entry.latestSub = sub;
+      }
+    }
   });
+  return Array.from(byTranslator.values())
+    .sort((a, b) => a.firstMs - b.firstMs)
+    .map(x => x.latestSub);
 }
 
-// Lấy cặp nội dung (TIẾNG ANH gốc, TIẾNG VIỆT chỉ lấy khi Điều phối viên đã bấm Đồng bộ)
-function getRowTexts(itemId) {
+function getCurrentSynthesisVersionMeta() {
+// Lấy đầy đủ nội dung các cột cho 1 mục (Bản gốc, Dịch xuôi 1-2, Dịch ngược 1-2, Dịch xuôi tổng hợp)
+function getRowTexts(itemId, cachedForwardSubs = null, cachedBackSubs = null) {
   const item = state.items[itemId] || {};
   const syn = state.forwardSynthesis;
-  let vietnameseText = '';
+  const fwdSubs = cachedForwardSubs || getLatestSubmissionsByTranslator(state.forwardSubmissions);
+  const bckSubs = cachedBackSubs || getLatestSubmissionsByTranslator(state.backSubmissions);
 
+  let vietnameseText = '';
   if (syn && syn.publishedToExpert && syn.publishedItems && syn.publishedItems[itemId]) {
     vietnameseText = stripLeadingNumber(syn.publishedItems[itemId].text || '');
   }
 
+  const fwdCount = Math.max(2, fwdSubs.length);
+  const forwardList = [];
+  for (let i = 0; i < fwdCount; i += 1) {
+    const sub = fwdSubs[i];
+    const txt = sub && sub.snapshot && sub.snapshot[itemId] ? stripLeadingNumber(sub.snapshot[itemId].text || '') : '';
+    forwardList.push(txt);
+  }
+
+  const bckCount = Math.max(2, bckSubs.length);
+  const backList = [];
+  for (let i = 0; i < bckCount; i += 1) {
+    const sub = bckSubs[i];
+    const txt = sub && sub.snapshot && sub.snapshot[itemId] ? stripLeadingNumber(sub.snapshot[itemId].text || '') : '';
+    backList.push(txt);
+  }
+
   return {
     english: toSentenceCase(stripLeadingNumber(item.source || '')),
+    forwardList,
+    backList,
     vietnamese: vietnameseText
   };
 }
 
 // ============================================================================
-// 7. QUẢN LÝ ĐIỂM SỐ, RÀNG BUỘC GÓP Ý (1–3 BẮT BUỘC, 4 KHÔNG CẦN) & TỰ ĐỘNG LƯU
+// 7. QUẢN LÝ ĐIỂM RÕ RÀNG & LIÊN QUAN (1–3 BẮT BUỘC GÓP Ý, 4 KHÔNG CẦN) & TỰ ĐỘNG LƯU
 // ============================================================================
 function getCurrentSavedEvalMap() {
   const docData = state.expertDraftDocData;
@@ -976,29 +991,47 @@ function getCurrentSavedEvalMap() {
 
 function getSavedEvalEntry(itemId) {
   const map = getCurrentSavedEvalMap();
-  return map[itemId] || { score: null, comment: '', updatedAt: '' };
+  const raw = map[itemId] || {};
+  return {
+    clarityScore: raw.clarityScore ?? null,
+    relevanceScore: raw.relevanceScore ?? null,
+    comment: raw.comment || '',
+    updatedAt: raw.updatedAt || ''
+  };
 }
 
 function getEvalEntry(itemId) {
   const saved = getSavedEvalEntry(itemId);
   const local = state.localEvalDrafts[itemId] || {};
   return {
-    score: 'score' in local ? local.score : (saved.score ?? null),
+    clarityScore: 'clarityScore' in local ? local.clarityScore : (saved.clarityScore ?? null),
+    relevanceScore: 'relevanceScore' in local ? local.relevanceScore : (saved.relevanceScore ?? null),
     comment: 'comment' in local ? local.comment : (saved.comment || '')
   };
 }
 
+function entryNeedsComment(entry) {
+  const cl = Number(entry && entry.clarityScore);
+  const rel = Number(entry && entry.relevanceScore);
+  const hasLowScore = (cl >= 1 && cl <= 3) || (rel >= 1 && rel <= 3);
+  return hasLowScore && !String((entry && entry.comment) || '').trim();
+}
+
 // Kiểm tra trạng thái hợp lệ của 1 mục:
-// - Chưa chấm điểm -> 'unscored'
-// - Điểm 1–3 mà góp ý rỗng -> 'needs_comment' (KHÔNG hợp lệ)
-// - Điểm 1–3 đã có góp ý hoặc Điểm 4 -> 'complete' (Hợp lệ)
+// - Thiếu điểm Rõ ràng hoặc thiếu điểm Liên quan -> 'unscored'
+// - Đã chấm đủ 2 tiêu chí nhưng có ít nhất 1 điểm 1–3 mà góp ý rỗng -> 'needs_comment'
+// - Đã chấm đủ 2 tiêu chí và (cả 2 đều điểm 4 hoặc đã có góp ý) -> 'complete'
 function getItemEvalStatus(itemId) {
   const entry = getEvalEntry(itemId);
-  const scoreNum = Number(entry.score);
-  if (!scoreNum || scoreNum < 1 || scoreNum > 4) {
+  const cl = Number(entry.clarityScore);
+  const rel = Number(entry.relevanceScore);
+  const hasClarity = cl >= 1 && cl <= 4;
+  const hasRelevance = rel >= 1 && rel <= 4;
+
+  if (!hasClarity || !hasRelevance) {
     return 'unscored';
   }
-  if (scoreNum >= 1 && scoreNum <= 3 && !String(entry.comment || '').trim()) {
+  if ((cl <= 3 || rel <= 3) && !String(entry.comment || '').trim()) {
     return 'needs_comment';
   }
   return 'complete';
@@ -1012,10 +1045,11 @@ function calcProgress() {
   let unscored = 0;
 
   ids.forEach(id => {
+    const entry = getEvalEntry(id);
     const st = getItemEvalStatus(id);
     if (st === 'complete') completed += 1;
-    else if (st === 'needs_comment') needsComment += 1;
-    else unscored += 1;
+    else if (st === 'unscored') unscored += 1;
+    if (entryNeedsComment(entry)) needsComment += 1;
   });
 
   const percent = total > 0 ? Math.round((completed / total) * 100) : 0;
@@ -1058,45 +1092,69 @@ function updateRowVisualState(itemId) {
   const safeId = itemIdSafe(itemId);
   const entry = getEvalEntry(itemId);
   const status = getItemEvalStatus(itemId);
-  const scoreNum = Number(entry.score || 0);
-  const rubric = getRubricItem(scoreNum);
+  const needsComment = entryNeedsComment(entry);
+  const clScore = Number(entry.clarityScore || 0);
+  const relScore = Number(entry.relevanceScore || 0);
+  const clRubric = getRubricItem(clScore);
+  const relRubric = getRubricItem(relScore);
 
   // 1. Cập nhật màu số STT
   const numEl = document.getElementById(`row-num-${safeId}`);
   if (numEl) {
     if (status === 'complete') numEl.className = 'text-xs font-bold text-emerald-700';
-    else if (status === 'needs_comment') numEl.className = 'text-xs font-bold text-rose-600';
+    else if (needsComment) numEl.className = 'text-xs font-bold text-rose-600';
     else numEl.className = 'text-xs font-bold text-slate-500';
   }
 
-  // 2. Cập nhật trạng thái 4 nút điểm 1–4
+  // 2. Cập nhật trạng thái 4 nút điểm cho Mức độ rõ ràng & Mức độ liên quan
   SCORE_RUBRIC.forEach(r => {
-    const btn = document.getElementById(`score-btn-${safeId}-${r.score}`);
-    if (!btn) return;
-    const isActive = scoreNum === r.score;
-    btn.className = `w-8 h-8 rounded-lg border text-sm font-bold transition flex items-center justify-center ${
-      isActive ? r.activeClass : r.idleClass
-    }`;
-    btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+    const clBtn = document.getElementById(`score-btn-${safeId}-clarity-${r.score}`);
+    if (clBtn) {
+      const isActive = clScore === r.score;
+      clBtn.className = `w-7 h-7 rounded-lg border text-xs font-bold transition flex items-center justify-center ${
+        isActive ? r.activeClass : r.idleClass
+      }`;
+      clBtn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+    }
+
+    const relBtn = document.getElementById(`score-btn-${safeId}-relevance-${r.score}`);
+    if (relBtn) {
+      const isActive = relScore === r.score;
+      relBtn.className = `w-7 h-7 rounded-lg border text-xs font-bold transition flex items-center justify-center ${
+        isActive ? r.activeClass : r.idleClass
+      }`;
+      relBtn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+    }
   });
 
-  // 3. Cập nhật nhãn mức độ dưới 4 nút điểm (chỉ hiện khi đã chọn điểm)
-  const labelEl = document.getElementById(`score-level-label-${safeId}`);
-  if (labelEl) {
-    if (rubric) {
-      labelEl.className = `inline-block mt-1.5 px-2 py-0.5 text-[11px] font-semibold rounded-md border ${rubric.badgeClass}`;
-      labelEl.textContent = rubric.level;
+  // 3. Cập nhật nhãn mức độ cho từng tiêu chí
+  const clLabelEl = document.getElementById(`score-level-label-${safeId}-clarity`);
+  if (clLabelEl) {
+    if (clRubric) {
+      clLabelEl.className = `inline-block mt-1 px-1.5 py-0.5 text-[10px] font-semibold rounded border leading-tight ${clRubric.badgeClass}`;
+      clLabelEl.textContent = clRubric.clarity;
     } else {
-      labelEl.className = 'hidden';
-      labelEl.textContent = '';
+      clLabelEl.className = 'hidden';
+      clLabelEl.textContent = '';
     }
   }
 
-  // 4. Cập nhật viền ô góp ý & nhắc nhở bắt buộc góp ý (điểm 1–3)
+  const relLabelEl = document.getElementById(`score-level-label-${safeId}-relevance`);
+  if (relLabelEl) {
+    if (relRubric) {
+      relLabelEl.className = `inline-block mt-1 px-1.5 py-0.5 text-[10px] font-semibold rounded border leading-tight ${relRubric.badgeClass}`;
+      relLabelEl.textContent = relRubric.relevance;
+    } else {
+      relLabelEl.className = 'hidden';
+      relLabelEl.textContent = '';
+    }
+  }
+
+  // 4. Cập nhật viền ô góp ý & nhắc nhở bắt buộc góp ý (khi có điểm 1–3 ở bất kỳ tiêu chí nào)
   const commentCell = document.getElementById(`comment-cell-${safeId}`);
   const reqNotice = document.getElementById(`comment-required-notice-${safeId}`);
   if (commentCell) {
-    if (status === 'needs_comment') {
+    if (needsComment) {
       commentCell.classList.add('bg-rose-50/70', 'ring-2', 'ring-inset', 'ring-rose-300');
       commentCell.classList.remove('bg-white');
     } else {
@@ -1105,11 +1163,7 @@ function updateRowVisualState(itemId) {
     }
   }
   if (reqNotice) {
-    if (status === 'needs_comment') {
-      reqNotice.classList.remove('hidden');
-    } else {
-      reqNotice.classList.add('hidden');
-    }
+    reqNotice.classList.toggle('hidden', !needsComment);
   }
 }
 
@@ -1143,34 +1197,34 @@ function updateLiveEvaluationSummaryUI() {
         ? 'Gửi kết quả đánh giá cho Điều phối viên'
         : 'Cần chấm đủ 24 mục và điền đủ góp ý cho các mục 1–3 điểm trước khi gửi');
   }
-}
-
-function selectScore(itemId, scoreVal) {
+function selectScore(itemId, criterion, scoreVal) {
   if (!getCurrentSynthesisVersionMeta()) {
     showToast('Chờ Điều phối viên đồng bộ Bản dịch xuôi tổng hợp trước khi chấm điểm.', 'error');
     return;
   }
+  const fieldKey = criterion === 'clarity' ? 'clarityScore' : 'relevanceScore';
   const saved = getSavedEvalEntry(itemId);
   const nextScore = Number(scoreVal);
 
   if (!state.localEvalDrafts[itemId]) state.localEvalDrafts[itemId] = {};
-  if (Number(saved.score || 0) === nextScore) {
-    delete state.localEvalDrafts[itemId].score;
+  if (Number(saved[fieldKey] || 0) === nextScore) {
+    delete state.localEvalDrafts[itemId][fieldKey];
     if (Object.keys(state.localEvalDrafts[itemId]).length === 0) {
       delete state.localEvalDrafts[itemId];
     }
   } else {
-    state.localEvalDrafts[itemId].score = nextScore;
+    state.localEvalDrafts[itemId][fieldKey] = nextScore;
   }
 
   updateRowVisualState(itemId);
   updateLiveEvaluationSummaryUI();
   scheduleAutoSave();
 
-  // Nếu chọn 1–3 điểm mà chưa có góp ý -> tự động đưa con trỏ vào ô Góp ý chỉnh sửa cho tiện nhập
+  // Nếu chọn 1–3 điểm mà chưa có góp ý -> đưa con trỏ vào ô Góp ý chỉnh sửa khi đã chấm đủ 2 tiêu chí
   if (nextScore >= 1 && nextScore <= 3) {
     const entry = getEvalEntry(itemId);
-    if (!String(entry.comment || '').trim()) {
+    const hasBoth = Number(entry.clarityScore) >= 1 && Number(entry.relevanceScore) >= 1;
+    if (hasBoth && !String(entry.comment || '').trim()) {
       const ta = document.getElementById(`comment-input-${itemIdSafe(itemId)}`);
       if (ta) ta.focus();
     }
@@ -1228,8 +1282,12 @@ async function flushAutoSaveEvaluations() {
   dirtyIds.forEach(id => {
     const prev = getSavedEvalEntry(id);
     const draft = state.localEvalDrafts[id];
+    const nextClarity = 'clarityScore' in draft ? draft.clarityScore : (prev.clarityScore ?? null);
+    const nextRelevance = 'relevanceScore' in draft ? draft.relevanceScore : (prev.relevanceScore ?? null);
     forwardPatch[id] = {
-      score: 'score' in draft ? draft.score : (prev.score ?? null),
+      clarityScore: nextClarity,
+      relevanceScore: nextRelevance,
+      score: (nextClarity && nextRelevance) ? Number(((Number(nextClarity) + Number(nextRelevance)) / 2).toFixed(2)) : null,
       comment: 'comment' in draft ? draft.comment : (prev.comment || ''),
       updatedAt: nowIso
     };
@@ -1321,25 +1379,25 @@ function confirmSubmitEvaluation() {
   const missingCommentList = [];
 
   orderedIds.forEach((id, idx) => {
+    const entry = getEvalEntry(id);
     const st = getItemEvalStatus(id);
     if (st === 'unscored') unscoredList.push({ id, stt: idx + 1 });
-    else if (st === 'needs_comment') missingCommentList.push({ id, stt: idx + 1 });
+    if (entryNeedsComment(entry)) missingCommentList.push({ id, stt: idx + 1 });
   });
 
   if (unscoredList.length > 0 || missingCommentList.length > 0) {
     const parts = [];
     if (unscoredList.length > 0) {
       const preview = unscoredList.slice(0, 6).map(x => x.stt).join(', ') + (unscoredList.length > 6 ? '...' : '');
-      parts.push(`chưa chấm điểm ${unscoredList.length} mục (STT: ${preview})`);
+      parts.push(`chưa chấm đủ cả 2 tiêu chí ở ${unscoredList.length} mục (STT: ${preview})`);
     }
     if (missingCommentList.length > 0) {
       const preview = missingCommentList.slice(0, 6).map(x => x.stt).join(', ') + (missingCommentList.length > 6 ? '...' : '');
-      parts.push(`còn ${missingCommentList.length} mục điểm 1–3 bắt buộc điền góp ý (STT: ${preview})`);
+      parts.push(`còn ${missingCommentList.length} mục có điểm 1–3 bắt buộc điền góp ý (STT: ${preview})`);
     }
 
     showToast(`Không thể gửi đánh giá: ${parts.join('; ')}.`, 'error');
 
-    // Chuyển bộ lọc về "Tất cả" nếu mục lỗi đang bị ẩn rồi cuộn tới mục lỗi đầu tiên
     const firstIssue = missingCommentList[0] || unscoredList[0];
     if (firstIssue) {
       const firstSafeId = itemIdSafe(firstIssue.id);
@@ -1363,11 +1421,16 @@ function confirmSubmitEvaluation() {
     return;
   }
 
-  let sumScore = 0;
+  let sumClarity = 0;
+  let sumRelevance = 0;
   orderedIds.forEach(id => {
-    sumScore += Number(getEvalEntry(id).score || 0);
+    const e = getEvalEntry(id);
+    sumClarity += Number(e.clarityScore || 0);
+    sumRelevance += Number(e.relevanceScore || 0);
   });
-  const avgScore = (sumScore / orderedIds.length).toFixed(2);
+  const avgClarity = (sumClarity / orderedIds.length).toFixed(2);
+  const avgRelevance = (sumRelevance / orderedIds.length).toFixed(2);
+  const avgOverall = ((Number(avgClarity) + Number(avgRelevance)) / 2).toFixed(2);
   const synMeta = getCurrentSynthesisVersionMeta();
   const synVerLabel = synMeta && synMeta.versionNumber ? ` (Phiên bản #${synMeta.versionNumber})` : '';
 
@@ -1382,17 +1445,30 @@ function confirmSubmitEvaluation() {
         const myKey = getMyExpertKey();
         const nowIso = new Date().toISOString();
         const snapshot = {};
+        const cachedFwdSubs = getLatestSubmissionsByTranslator(state.forwardSubmissions);
+        const cachedBckSubs = getLatestSubmissionsByTranslator(state.backSubmissions);
 
         orderedIds.forEach(id => {
           const entry = getEvalEntry(id);
-          const texts = getRowTexts(id);
-          const scoreNum = Number(entry.score);
-          const rb = getRubricItem(scoreNum);
+          const texts = getRowTexts(id, cachedFwdSubs, cachedBckSubs);
+          const clNum = Number(entry.clarityScore);
+          const relNum = Number(entry.relevanceScore);
+          const clRb = getRubricItem(clNum);
+          const relRb = getRubricItem(relNum);
           snapshot[id] = {
             english: texts.english || '',
+            forward1: texts.forwardList[0] || '',
+            forward2: texts.forwardList[1] || '',
+            forwardList: texts.forwardList,
+            back1: texts.backList[0] || '',
+            back2: texts.backList[1] || '',
+            backList: texts.backList,
             vietnamese: texts.vietnamese || '',
-            score: scoreNum,
-            level: rb ? rb.level : '',
+            clarityScore: clNum,
+            clarityLevel: clRb ? clRb.clarity : '',
+            relevanceScore: relNum,
+            relevanceLevel: relRb ? relRb.relevance : '',
+            score: Number(((clNum + relNum) / 2).toFixed(2)),
             comment: String(entry.comment || '').trim()
           };
         });
@@ -1420,7 +1496,9 @@ function confirmSubmitEvaluation() {
           submittedByUid: (fbUser && fbUser.uid) || '',
           completedCount: orderedIds.length,
           totalCount: orderedIds.length,
-          averageScore: Number(avgScore),
+          averageClarityScore: Number(avgClarity),
+          averageRelevanceScore: Number(avgRelevance),
+          averageScore: Number(avgOverall),
           snapshot
         };
 
@@ -1445,7 +1523,7 @@ function confirmSubmitEvaluation() {
 }
 
 // ============================================================================
-// 9. RENDER GIAO DIỆN CHÍNH (HƯỚNG DẪN 1–4 & BẢNG ĐÁNH GIÁ BẢN DỊCH XUÔI TỔNG HỢP)
+// 9. RENDER GIAO DIỆN CHÍNH (HƯỚNG DẪN 1–4 & BẢNG ĐÁNH GIÁ 7 CỘT)
 // ============================================================================
 function setFilterMode(mode) {
   state.filterMode = mode;
@@ -1459,9 +1537,10 @@ function toggleGuidePanel() {
 
 function getFilteredItemIds() {
   return getOrderedItemIds().filter(id => {
+    const entry = getEvalEntry(id);
     const st = getItemEvalStatus(id);
     if (state.filterMode === 'UNFINISHED') return st !== 'complete';
-    if (state.filterMode === 'NEEDS_COMMENT') return st === 'needs_comment';
+    if (state.filterMode === 'NEEDS_COMMENT') return entryNeedsComment(entry);
     return true;
   });
 }
@@ -1503,25 +1582,39 @@ function renderRubricGuideCard() {
             <thead>
               <tr class="bg-sky-50/70 text-sky-950 border-b border-sky-200 text-xs font-bold uppercase tracking-wider">
                 <th class="border-r border-sky-200 px-3 py-2.5 text-center align-middle w-20">Điểm</th>
-                <th class="border-r border-sky-200 px-4 py-2.5 text-left align-middle w-40">Mức độ</th>
-                <th class="px-4 py-2.5 text-left align-middle">Ý nghĩa</th>
+                <th class="border-r border-sky-200 px-4 py-2.5 text-left align-middle w-[45%]">Tính liên quan</th>
+                <th class="px-4 py-2.5 text-left align-middle">Tính rõ ràng</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-sky-100">
               ${SCORE_RUBRIC.map(r => `
                 <tr class="hover:bg-sky-50/40">
                   <td class="border-r border-sky-200 px-3 py-2 text-center align-middle font-bold text-sky-950">${r.score}</td>
-                  <td class="border-r border-sky-200 px-4 py-2 text-left align-middle font-semibold text-sky-950">${escapeHtml(r.level)}</td>
-                  <td class="px-4 py-2 text-left align-middle text-slate-700 leading-relaxed">${escapeHtml(r.meaning)}</td>
+                  <td class="border-r border-sky-200 px-4 py-2 text-left align-middle text-slate-800 font-medium">${escapeHtml(r.relevance)}</td>
+                  <td class="px-4 py-2 text-left align-middle text-slate-800 font-medium">${escapeHtml(r.clarity)}</td>
                 </tr>
               `).join('')}
             </tbody>
           </table>
           <div class="px-4 py-2 bg-sky-50/40 border-t border-sky-100 text-xs text-slate-600">
-            Điểm <strong>1–3</strong> bắt buộc điền góp ý chỉnh sửa; điểm <strong>4</strong> không cần góp ý.
+            Điểm <strong>1–3</strong> (ở Mức độ rõ ràng hoặc Mức độ liên quan) bắt buộc điền góp ý chỉnh sửa; điểm <strong>4</strong> cho cả hai tiêu chí không cần góp ý.
           </div>
         </div>
       ` : ''}
+    </div>
+  `;
+}
+
+function renderStackedVersionsHtml(list, labelPrefix) {
+  const safeList = Array.isArray(list) && list.length >= 2 ? list : [list && list[0] ? list[0] : '', list && list[1] ? list[1] : ''];
+  return `
+    <div class="divide-y divide-sky-100">
+      ${safeList.map((txt, idx) => `
+        <div class="${idx === 0 ? 'pb-1.5' : 'pt-1.5'}${idx > 0 && idx < safeList.length - 1 ? ' pb-1.5' : ''}">
+          <div class="text-[10px] font-bold uppercase tracking-wide text-sky-700 mb-0.5">${escapeHtml(labelPrefix)} ${idx + 1}</div>
+          <div class="text-xs sm:text-sm leading-relaxed text-sky-950 whitespace-pre-wrap">${txt ? escapeHtml(txt) : '<span class="text-slate-400">—</span>'}</div>
+        </div>
+      `).join('')}
     </div>
   `;
 }
@@ -1543,19 +1636,25 @@ function renderExpertPage() {
     ? formatSavedTime(state.forwardSynthesis.publishedAt)
     : '';
 
+  const cachedFwdSubs = getLatestSubmissionsByTranslator(state.forwardSubmissions);
+  const cachedBckSubs = getLatestSubmissionsByTranslator(state.backSubmissions);
+
   const rowsHtml = filteredIds.map(id => {
     const safeId = itemIdSafe(id);
     const stt = orderedIds.indexOf(id) + 1;
-    const texts = getRowTexts(id);
+    const texts = getRowTexts(id, cachedFwdSubs, cachedBckSubs);
     const entry = getEvalEntry(id);
     const status = getItemEvalStatus(id);
-    const scoreNum = Number(entry.score || 0);
-    const rubric = getRubricItem(scoreNum);
+    const needsComment = entryNeedsComment(entry);
+    const clScore = Number(entry.clarityScore || 0);
+    const relScore = Number(entry.relevanceScore || 0);
+    const clRubric = getRubricItem(clScore);
+    const relRubric = getRubricItem(relScore);
 
     const numColorClass =
       status === 'complete'
         ? 'text-emerald-700'
-        : status === 'needs_comment'
+        : needsComment
           ? 'text-rose-600'
           : 'text-slate-500';
 
@@ -1569,54 +1668,100 @@ function renderExpertPage() {
 
     return `
       <tr id="eval-row-${safeId}" class="border-b border-sky-200 hover:bg-sky-50/30 transition">
-        <td class="border-r border-sky-200 px-2 py-2.5 text-center align-middle w-14 bg-sky-50/40 select-none">
+        <td class="border-r border-sky-200 px-1.5 py-2.5 text-center align-middle w-12 bg-sky-50/40 select-none">
           <span id="row-num-${safeId}" class="text-xs font-bold ${numColorClass}">${stt}</span>
         </td>
 
-        <td class="border-r border-sky-200 px-3.5 py-2.5 text-left align-middle w-[25%] bg-sky-50/20 text-sm sm:text-base leading-relaxed text-sky-950 whitespace-pre-wrap">${englishHtml}</td>
+        <td class="border-r border-sky-200 px-3 py-2.5 text-left align-middle w-[14%] bg-sky-50/20 text-xs sm:text-sm leading-relaxed text-sky-950 whitespace-pre-wrap">${englishHtml}</td>
 
-        <td class="border-r border-sky-200 px-3.5 py-2.5 text-left align-middle w-[25%] bg-white text-sm sm:text-base leading-relaxed text-sky-950 whitespace-pre-wrap">${vietnameseHtml}</td>
+        <td class="border-r border-sky-200 px-2.5 py-2 text-left align-middle w-[17%] bg-white">
+          ${renderStackedVersionsHtml(texts.forwardList, 'Bản dịch xuôi')}
+        </td>
 
-        <td class="border-r border-sky-200 px-2.5 py-2.5 text-center align-middle w-[21%] bg-white">
-          <div class="flex items-center justify-center gap-1.5">
-            ${SCORE_RUBRIC.map(r => {
-              const isActive = scoreNum === r.score;
-              return `
-                <button
-                  id="score-btn-${safeId}-${r.score}"
-                  type="button"
-                  title="${r.score} - ${escapeAttr(r.level)}"
-                  aria-label="Mục ${stt} - Điểm ${r.score} (${escapeAttr(r.level)})"
-                  aria-pressed="${isActive ? 'true' : 'false'}"
-                  onclick="selectScore('${escapeAttr(id)}', ${r.score})"
-                  class="w-8 h-8 rounded-lg border text-sm font-bold transition flex items-center justify-center ${
-                    isActive ? r.activeClass : r.idleClass
-                  }"
-                >
-                  ${r.score}
-                </button>
-              `;
-            }).join('')}
-          </div>
-          <div>
-            <span id="score-level-label-${safeId}" class="${
-              rubric
-                ? `inline-block mt-1.5 px-2 py-0.5 text-[11px] font-semibold rounded-md border ${rubric.badgeClass}`
-                : 'hidden'
-            }">
-              ${rubric ? escapeHtml(rubric.level) : ''}
-            </span>
+        <td class="border-r border-sky-200 px-2.5 py-2 text-left align-middle w-[17%] bg-white">
+          ${renderStackedVersionsHtml(texts.backList, 'Bản dịch ngược')}
+        </td>
+
+        <td class="border-r border-sky-200 px-3 py-2.5 text-left align-middle w-[15%] bg-sky-50/20 text-xs sm:text-sm leading-relaxed text-sky-950 font-medium whitespace-pre-wrap">${vietnameseHtml}</td>
+
+        <td class="border-r border-sky-200 px-2 py-2 text-center align-middle w-[17%] bg-white">
+          <div class="space-y-2">
+            <div>
+              <div class="text-[10px] font-bold uppercase tracking-wide text-sky-800 mb-1">Mức độ rõ ràng</div>
+              <div class="flex items-center justify-center gap-1">
+                ${SCORE_RUBRIC.map(r => {
+                  const isActive = clScore === r.score;
+                  return `
+                    <button
+                      id="score-btn-${safeId}-clarity-${r.score}"
+                      type="button"
+                      title="Rõ ràng ${r.score} - ${escapeAttr(r.clarity)}"
+                      aria-label="Mục ${stt} - Mức độ rõ ràng điểm ${r.score} (${escapeAttr(r.clarity)})"
+                      aria-pressed="${isActive ? 'true' : 'false'}"
+                      onclick="selectScore('${escapeAttr(id)}', 'clarity', ${r.score})"
+                      class="w-7 h-7 rounded-lg border text-xs font-bold transition flex items-center justify-center ${
+                        isActive ? r.activeClass : r.idleClass
+                      }"
+                    >
+                      ${r.score}
+                    </button>
+                  `;
+                }).join('')}
+              </div>
+              <div>
+                <span id="score-level-label-${safeId}-clarity" class="${
+                  clRubric
+                    ? `inline-block mt-1 px-1.5 py-0.5 text-[10px] font-semibold rounded border leading-tight ${clRubric.badgeClass}`
+                    : 'hidden'
+                }">
+                  ${clRubric ? escapeHtml(clRubric.clarity) : ''}
+                </span>
+              </div>
+            </div>
+
+            <div class="pt-2 border-t border-sky-100">
+              <div class="text-[10px] font-bold uppercase tracking-wide text-sky-800 mb-1">Mức độ liên quan</div>
+              <div class="flex items-center justify-center gap-1">
+                ${SCORE_RUBRIC.map(r => {
+                  const isActive = relScore === r.score;
+                  return `
+                    <button
+                      id="score-btn-${safeId}-relevance-${r.score}"
+                      type="button"
+                      title="Liên quan ${r.score} - ${escapeAttr(r.relevance)}"
+                      aria-label="Mục ${stt} - Mức độ liên quan điểm ${r.score} (${escapeAttr(r.relevance)})"
+                      aria-pressed="${isActive ? 'true' : 'false'}"
+                      onclick="selectScore('${escapeAttr(id)}', 'relevance', ${r.score})"
+                      class="w-7 h-7 rounded-lg border text-xs font-bold transition flex items-center justify-center ${
+                        isActive ? r.activeClass : r.idleClass
+                      }"
+                    >
+                      ${r.score}
+                    </button>
+                  `;
+                }).join('')}
+              </div>
+              <div>
+                <span id="score-level-label-${safeId}-relevance" class="${
+                  relRubric
+                    ? `inline-block mt-1 px-1.5 py-0.5 text-[10px] font-semibold rounded border leading-tight ${relRubric.badgeClass}`
+                    : 'hidden'
+                }">
+                  ${relRubric ? escapeHtml(relRubric.relevance) : ''}
+                </span>
+              </div>
+            </div>
           </div>
         </td>
 
         <td
           id="comment-cell-${safeId}"
           onclick="focusCellTextarea(this)"
-          class="px-3 py-2 text-left align-middle cursor-text transition focus-within:ring-2 focus-within:ring-inset focus-within:ring-sky-400 ${
-            status === 'needs_comment' ? 'bg-rose-50/70 ring-2 ring-inset ring-rose-300' : 'bg-white'
+          class="px-2.5 py-2 text-left align-middle cursor-text transition focus-within:ring-2 focus-within:ring-inset focus-within:ring-sky-400 ${
+            needsComment ? 'bg-rose-50/70 ring-2 ring-inset ring-rose-300' : 'bg-white'
           }"
         >
-          <div id="comment-required-notice-${safeId}" class="${status === 'needs_comment' ? '' : 'hidden'} mb-1 text-xs font-semibold text-rose-600">
+          <div id="comment-required-notice-${safeId}" class="${needsComment ? '' : 'hidden'} mb-1 text-xs font-semibold text-rose-600">
             * Bắt buộc góp ý
           </div>
           <textarea
@@ -1626,7 +1771,7 @@ function renderExpertPage() {
             data-bind-eval="${escapeAttr(id)}"
             oninput="updateComment('${escapeAttr(id)}', this.value); autoResizeTextarea(this)"
             onblur="flushAutoSaveEvaluations()"
-            class="block w-full bg-transparent text-left text-sm sm:text-base leading-relaxed text-slate-700 outline-none resize-none overflow-hidden"
+            class="block w-full bg-transparent text-left text-xs sm:text-sm leading-relaxed text-slate-700 outline-none resize-none overflow-hidden"
           >${escapeHtml(entry.comment || '')}</textarea>
         </td>
       </tr>
@@ -1675,7 +1820,7 @@ function renderExpertPage() {
 
       ${!isPublished ? `
         <div class="bg-amber-50 border border-amber-200 rounded-2xl px-4 py-3 text-sm text-amber-900">
-          Điều phối viên chưa đồng bộ <strong>Bản dịch xuôi tổng hợp</strong> sang trang Chuyên gia. Nội dung cột <strong>TIẾNG VIỆT</strong> sẽ tự động hiển thị sau khi Điều phối viên hoàn tất và bấm <strong>Đồng bộ</strong>.
+          Điều phối viên chưa đồng bộ <strong>Bản dịch xuôi tổng hợp</strong> sang trang Chuyên gia. Nội dung cột <strong>BẢN DỊCH XUÔI TỔNG HỢP</strong> sẽ tự động hiển thị sau khi Điều phối viên hoàn tất và bấm <strong>Đồng bộ</strong>.
         </div>
       ` : ''}
 
@@ -1708,7 +1853,7 @@ function renderExpertPage() {
         ${publishedTime ? `<span class="text-xs text-slate-600">${synMeta && synMeta.versionNumber ? `<strong class="text-sky-900">Phiên bản #${synMeta.versionNumber}</strong> • ` : ''}Bản dịch xuôi tổng hợp cập nhật lúc <strong class="text-sky-900">${publishedTime}</strong></span>` : ''}
       </div>
 
-      <!-- Bảng đánh giá 5 cột chuẩn -->
+      <!-- Bảng đánh giá 7 cột -->
       ${filteredIds.length === 0 ? `
         <div class="bg-white rounded-2xl p-8 text-center text-base text-slate-500 border border-sky-200 shadow-sm">
           Không có mục nào khớp với bộ lọc hiện tại.
@@ -1716,14 +1861,16 @@ function renderExpertPage() {
       ` : `
         <div class="bg-white rounded-2xl border border-sky-200 shadow-sm overflow-hidden">
           <div class="overflow-x-auto">
-            <table class="w-full border-collapse table-fixed min-w-[780px]">
+            <table class="w-full border-collapse table-fixed min-w-[1180px]">
               <thead>
-                <tr class="bg-sky-100/80 text-sky-950 border-b border-sky-200 text-xs sm:text-sm uppercase tracking-wider font-bold">
-                  <th class="border-r border-sky-200 px-2 py-3 text-center align-middle w-14">STT</th>
-                  <th class="border-r border-sky-200 px-3.5 py-3 text-left align-middle w-[25%]">TIẾNG ANH</th>
-                  <th class="border-r border-sky-200 px-3.5 py-3 text-left align-middle w-[25%]">TIẾNG VIỆT</th>
-                  <th class="border-r border-sky-200 px-2.5 py-3 text-center align-middle w-[21%]">MỨC ĐỘ PHÙ HỢP</th>
-                  <th class="px-3.5 py-3 text-left align-middle">GÓP Ý CHỈNH SỬA</th>
+                <tr class="bg-sky-100/80 text-sky-950 border-b border-sky-200 text-[11px] sm:text-xs uppercase tracking-wider font-bold">
+                  <th class="border-r border-sky-200 px-1.5 py-3 text-center align-middle w-12">STT</th>
+                  <th class="border-r border-sky-200 px-3 py-3 text-left align-middle w-[14%]">BẢN GỐC</th>
+                  <th class="border-r border-sky-200 px-2.5 py-3 text-left align-middle w-[17%] leading-snug">BẢN DỊCH XUÔI 1<br />BẢN DỊCH XUÔI 2</th>
+                  <th class="border-r border-sky-200 px-2.5 py-3 text-left align-middle w-[17%] leading-snug">BẢN DỊCH NGƯỢC 1<br />BẢN DỊCH NGƯỢC 2</th>
+                  <th class="border-r border-sky-200 px-3 py-3 text-left align-middle w-[15%]">BẢN DỊCH XUÔI TỔNG HỢP</th>
+                  <th class="border-r border-sky-200 px-2 py-3 text-center align-middle w-[17%] leading-snug">MỨC ĐỘ RÕ RÀNG<br />MỨC ĐỘ LIÊN QUAN</th>
+                  <th class="px-2.5 py-3 text-left align-middle">GÓP Ý CHỈNH SỬA</th>
                 </tr>
               </thead>
               <tbody>
@@ -1866,20 +2013,46 @@ function renderSubmittedModalContent() {
 
         const rowsHtml = orderedIds.map((id, idx) => {
           const snapItem = (sub.snapshot && sub.snapshot[id]) || {};
-          const scoreNum = Number(snapItem.score || 0);
-          const rb = getRubricItem(scoreNum);
+          const clScore = Number(snapItem.clarityScore || 0);
+          const relScore = Number(snapItem.relevanceScore || 0);
+          const clRb = getRubricItem(clScore);
+          const relRb = getRubricItem(relScore);
+          const legacyScore = Number(snapItem.score || 0);
+          const legacyRb = getRubricItem(legacyScore);
+          const fwdList = Array.isArray(snapItem.forwardList)
+            ? snapItem.forwardList
+            : [snapItem.forward1 || '', snapItem.forward2 || ''];
+          const bckList = Array.isArray(snapItem.backList)
+            ? snapItem.backList
+            : [snapItem.back1 || '', snapItem.back2 || ''];
+
+          let scoreCellHtml = '<span class="text-slate-400">—</span>';
+          if (clRb || relRb) {
+            scoreCellHtml = `
+              <div class="space-y-1.5 text-left">
+                <div>
+                  <div class="text-[10px] font-bold uppercase text-sky-800">Rõ ràng</div>
+                  ${clRb ? `<span class="inline-block px-2 py-0.5 rounded border text-[11px] font-bold ${clRb.badgeClass}">${clRb.score} — ${escapeHtml(clRb.clarity)}</span>` : '<span class="text-slate-400">—</span>'}
+                </div>
+                <div class="pt-1 border-t border-sky-100">
+                  <div class="text-[10px] font-bold uppercase text-sky-800">Liên quan</div>
+                  ${relRb ? `<span class="inline-block px-2 py-0.5 rounded border text-[11px] font-bold ${relRb.badgeClass}">${relRb.score} — ${escapeHtml(relRb.relevance)}</span>` : '<span class="text-slate-400">—</span>'}
+                </div>
+              </div>
+            `;
+          } else if (legacyRb) {
+            scoreCellHtml = `<span class="inline-block px-2.5 py-1 rounded-lg border text-xs font-bold ${legacyRb.badgeClass}">${legacyRb.score} — ${escapeHtml(snapItem.level || legacyRb.relevance)}</span>`;
+          }
 
           return `
             <tr class="border-b border-sky-200 hover:bg-sky-50/40">
-              <td class="border-r border-sky-200 py-2.5 px-3 font-bold text-sky-900 text-center align-middle w-14 bg-sky-50/30">${idx + 1}</td>
-              <td class="border-r border-sky-200 py-2.5 px-3 text-slate-700 text-left align-middle w-[26%] whitespace-pre-wrap">${snapItem.english ? escapeHtml(snapItem.english) : '<span class="text-slate-400">—</span>'}</td>
-              <td class="border-r border-sky-200 py-2.5 px-3 text-sky-950 font-medium text-left align-middle w-[26%] whitespace-pre-wrap">${snapItem.vietnamese ? escapeHtml(snapItem.vietnamese) : '<span class="text-slate-400">—</span>'}</td>
-              <td class="border-r border-sky-200 py-2.5 px-3 text-center align-middle w-[18%]">
-                ${rb
-                  ? `<span class="inline-block px-2.5 py-1 rounded-lg border text-xs font-bold ${rb.badgeClass}">${rb.score} — ${escapeHtml(rb.level)}</span>`
-                  : '<span class="text-slate-400">—</span>'}
-              </td>
-              <td class="py-2.5 px-3 text-slate-700 text-left align-middle whitespace-pre-wrap">${snapItem.comment ? escapeHtml(snapItem.comment) : '<span class="text-slate-400">—</span>'}</td>
+              <td class="border-r border-sky-200 py-2 px-2 font-bold text-sky-900 text-center align-middle w-12 bg-sky-50/30">${idx + 1}</td>
+              <td class="border-r border-sky-200 py-2 px-2.5 text-slate-700 text-left align-middle whitespace-pre-wrap">${snapItem.english ? escapeHtml(snapItem.english) : '<span class="text-slate-400">—</span>'}</td>
+              <td class="border-r border-sky-200 py-2 px-2.5 text-left align-middle">${renderStackedVersionsHtml(fwdList, 'Bản dịch xuôi')}</td>
+              <td class="border-r border-sky-200 py-2 px-2.5 text-left align-middle">${renderStackedVersionsHtml(bckList, 'Bản dịch ngược')}</td>
+              <td class="border-r border-sky-200 py-2 px-2.5 text-sky-950 font-medium text-left align-middle whitespace-pre-wrap">${snapItem.vietnamese ? escapeHtml(snapItem.vietnamese) : '<span class="text-slate-400">—</span>'}</td>
+              <td class="border-r border-sky-200 py-2 px-2.5 text-center align-middle">${scoreCellHtml}</td>
+              <td class="py-2 px-2.5 text-slate-700 text-left align-middle whitespace-pre-wrap">${snapItem.comment ? escapeHtml(snapItem.comment) : '<span class="text-slate-400">—</span>'}</td>
             </tr>
           `;
         }).join('');
@@ -1896,21 +2069,25 @@ function renderSubmittedModalContent() {
                 <span class="text-xs text-slate-600">• Lúc: <strong class="text-sky-900">${displayTime}</strong></span>
               </div>
               <div class="flex items-center gap-2 flex-wrap">
-                ${typeof sub.averageScore === 'number' ? `<span class="px-2.5 py-0.5 text-xs font-bold rounded-full bg-sky-100 text-sky-900 border border-sky-200">TB: ${sub.averageScore.toFixed(2)}/4</span>` : ''}
+                ${typeof sub.averageClarityScore === 'number' && typeof sub.averageRelevanceScore === 'number'
+                  ? `<span class="px-2.5 py-0.5 text-xs font-bold rounded-full bg-sky-100 text-sky-900 border border-sky-200">Rõ ràng: ${sub.averageClarityScore.toFixed(2)}/4 • Liên quan: ${sub.averageRelevanceScore.toFixed(2)}/4</span>`
+                  : (typeof sub.averageScore === 'number' ? `<span class="px-2.5 py-0.5 text-xs font-bold rounded-full bg-sky-100 text-sky-900 border border-sky-200">TB: ${sub.averageScore.toFixed(2)}/4</span>` : '')}
                 <button type="button" onclick="event.preventDefault(); event.stopPropagation(); downloadSubmittedEvaluationExcel('${escapeAttr(sub.id)}')" class="px-2.5 py-1 text-xs font-semibold rounded-lg border border-sky-300 bg-white hover:bg-sky-50 text-sky-900 transition">
                   Tải Excel
                 </button>
               </div>
             </summary>
             <div class="overflow-x-auto border-t border-sky-200">
-              <table class="w-full border-collapse text-sm">
+              <table class="w-full border-collapse text-xs sm:text-sm min-w-[1080px]">
                 <thead>
-                  <tr class="bg-sky-100/80 text-sky-950 border-b border-sky-200 text-xs uppercase tracking-wider font-bold">
-                    <th class="border-r border-sky-200 py-2.5 px-3 text-center align-middle w-14">STT</th>
-                    <th class="border-r border-sky-200 py-2.5 px-3 text-left align-middle">TIẾNG ANH</th>
-                    <th class="border-r border-sky-200 py-2.5 px-3 text-left align-middle">TIẾNG VIỆT</th>
-                    <th class="border-r border-sky-200 py-2.5 px-3 text-center align-middle">MỨC ĐỘ PHÙ HỢP</th>
-                    <th class="py-2.5 px-3 text-left align-middle">GÓP Ý CHỈNH SỬA</th>
+                  <tr class="bg-sky-100/80 text-sky-950 border-b border-sky-200 text-[11px] uppercase tracking-wider font-bold">
+                    <th class="border-r border-sky-200 py-2.5 px-2 text-center align-middle w-12">STT</th>
+                    <th class="border-r border-sky-200 py-2.5 px-2.5 text-left align-middle w-[14%]">BẢN GỐC</th>
+                    <th class="border-r border-sky-200 py-2.5 px-2.5 text-left align-middle w-[17%]">BẢN DỊCH XUÔI 1<br />BẢN DỊCH XUÔI 2</th>
+                    <th class="border-r border-sky-200 py-2.5 px-2.5 text-left align-middle w-[17%]">BẢN DỊCH NGƯỢC 1<br />BẢN DỊCH NGƯỢC 2</th>
+                    <th class="border-r border-sky-200 py-2.5 px-2.5 text-left align-middle w-[15%]">BẢN DỊCH XUÔI TỔNG HỢP</th>
+                    <th class="border-r border-sky-200 py-2.5 px-2.5 text-center align-middle w-[17%]">MỨC ĐỘ RÕ RÀNG<br />MỨC ĐỘ LIÊN QUAN</th>
+                    <th class="py-2.5 px-2.5 text-left align-middle">GÓP Ý CHỈNH SỬA</th>
                   </tr>
                 </thead>
                 <tbody>${rowsHtml}</tbody>
@@ -1963,20 +2140,40 @@ async function downloadSubmittedEvaluationExcel(versionId) {
     ['Nội dung đánh giá', sub.synthesisVersionNumber ? `Bản dịch xuôi tổng hợp — Phiên bản #${sub.synthesisVersionNumber}` : 'Bản dịch xuôi tổng hợp'],
     ['Thành viên Hội đồng', `${senderName}${sub.submittedByEmail ? ` (${sub.submittedByEmail})` : ''}`],
     ['Thời gian gửi', sentTime],
-    ['Điểm trung bình', typeof sub.averageScore === 'number' ? `${sub.averageScore.toFixed(2)} / 4` : '—']
+    ['Điểm TB Mức độ rõ ràng', typeof sub.averageClarityScore === 'number' ? `${sub.averageClarityScore.toFixed(2)} / 4` : '—'],
+    ['Điểm TB Mức độ liên quan', typeof sub.averageRelevanceScore === 'number' ? `${sub.averageRelevanceScore.toFixed(2)} / 4` : (typeof sub.averageScore === 'number' ? `${sub.averageScore.toFixed(2)} / 4` : '—')]
   ];
 
-  const headerRow = ['STT', 'TIẾNG ANH', 'TIẾNG VIỆT', 'MỨC ĐỘ PHÙ HỢP', 'GÓP Ý CHỈNH SỬA'];
+  const headerRow = [
+    'STT',
+    'BẢN GỐC',
+    'BẢN DỊCH XUÔI 1',
+    'BẢN DỊCH XUÔI 2',
+    'BẢN DỊCH NGƯỢC 1',
+    'BẢN DỊCH NGƯỢC 2',
+    'BẢN DỊCH XUÔI TỔNG HỢP',
+    'MỨC ĐỘ RÕ RÀNG',
+    'MỨC ĐỘ LIÊN QUAN',
+    'GÓP Ý CHỈNH SỬA'
+  ];
   const dataRows = orderedIds.map((id, idx) => {
     const snapItem = (sub.snapshot && sub.snapshot[id]) || {};
-    const scoreNum = Number(snapItem.score || 0);
-    const rb = getRubricItem(scoreNum);
-    const levelDisplay = rb ? `${rb.score} - ${rb.level}` : '';
+    const clRb = getRubricItem(snapItem.clarityScore);
+    const relRb = getRubricItem(snapItem.relevanceScore || snapItem.score);
+    const fwd1 = snapItem.forward1 || (Array.isArray(snapItem.forwardList) ? snapItem.forwardList[0] : '') || '';
+    const fwd2 = snapItem.forward2 || (Array.isArray(snapItem.forwardList) ? snapItem.forwardList[1] : '') || '';
+    const bck1 = snapItem.back1 || (Array.isArray(snapItem.backList) ? snapItem.backList[0] : '') || '';
+    const bck2 = snapItem.back2 || (Array.isArray(snapItem.backList) ? snapItem.backList[1] : '') || '';
     return [
       idx + 1,
       snapItem.english || '',
+      fwd1,
+      fwd2,
+      bck1,
+      bck2,
       snapItem.vietnamese || '',
-      levelDisplay,
+      clRb ? `${clRb.score} - ${clRb.clarity}` : '',
+      relRb ? `${relRb.score} - ${relRb.relevance}` : '',
       snapItem.comment || ''
     ];
   });
@@ -1990,7 +2187,18 @@ async function downloadSubmittedEvaluationExcel(versionId) {
     const XLSX = await loadSheetJS();
     const wb = XLSX.utils.book_new();
     const ws = XLSX.utils.aoa_to_sheet(allRows);
-    ws['!cols'] = [{ wch: 8 }, { wch: 42 }, { wch: 42 }, { wch: 22 }, { wch: 36 }];
+    ws['!cols'] = [
+      { wch: 8 },
+      { wch: 36 },
+      { wch: 36 },
+      { wch: 36 },
+      { wch: 36 },
+      { wch: 36 },
+      { wch: 36 },
+      { wch: 28 },
+      { wch: 32 },
+      { wch: 34 }
+    ];
     XLSX.utils.book_append_sheet(wb, ws, 'DanhGiaHoiDong');
     XLSX.writeFile(wb, `${filenameBase}.xlsx`);
     showToast(`Đã tải xuống tệp Excel (${filenameBase}.xlsx).`, 'success');
