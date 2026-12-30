@@ -2464,6 +2464,98 @@ function renderExpertPage() {
 }
 
 function itemIdSafe(id) {
+  return String(id || '').replace(/[^a-zA-Z0-9_-]/g, '_');
+}
+
+// ============================================================================
+// 10. HỘP THOẠI DÙNG CHUNG, XEM BẢN GỐC, LỊCH SỬ ĐÁNH GIÁ & XUẤT EXCEL
+// ============================================================================
+function openModal(id) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.classList.remove('hidden');
+  el.classList.add('flex');
+}
+
+function closeModal(id) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.classList.add('hidden');
+  el.classList.remove('flex');
+}
+
+function openConfirmDialog(title, message, onConfirm) {
+  const titleEl = document.getElementById('confirm-title');
+  const msgEl = document.getElementById('confirm-message');
+  const okBtn = document.getElementById('confirm-ok-btn');
+  if (!titleEl || !msgEl || !okBtn) return;
+  titleEl.textContent = title;
+  msgEl.textContent = message;
+  okBtn.onclick = async () => {
+    closeModal('confirm-modal');
+    if (typeof onConfirm === 'function') await onConfirm();
+  };
+  openModal('confirm-modal');
+}
+
+function buildOriginalSourceHTML() {
+  const getSrc = (id) => {
+    const it = state.items[id];
+    if (!it) return '';
+    return escapeHtml(toSentenceCase(stripLeadingNumber(it.source || '')));
+  };
+  const sections = [
+    { secId: 'SEC_1', items: [{ id: 'ITEM_1', num: 1 }, { id: 'ITEM_2', num: 2 }] },
+    { secId: 'SEC_2', items: [{ id: 'ITEM_3', num: 3 }, { id: 'ITEM_4', num: 4 }] },
+    { secId: 'SEC_3', items: [{ id: 'ITEM_5', num: 5 }, { id: 'ITEM_6', num: 6 }] },
+    { secId: 'SEC_4', items: [{ id: 'ITEM_7', num: 7 }, { id: 'ITEM_8', num: 8 }, { id: 'ITEM_9', num: 9 }, { id: 'ITEM_10', num: 10 }] }
+  ];
+
+  return `
+    <div class="bg-white p-6 sm:p-8 rounded-xl border border-sky-200 shadow-sm max-w-3xl mx-auto text-slate-900 space-y-5">
+      <div class="border-b-2 border-sky-800 pb-3">
+        <h2 class="text-xl font-bold text-sky-950">${getSrc('TITLE')}</h2>
+        <p class="text-xs text-slate-600 mt-1">${getSrc('INST_1')} • ${getSrc('INST_2')} • ${getSrc('INST_3')}</p>
+      </div>
+      ${sections.map(sec => `
+        <div class="space-y-2">
+          <div class="bg-sky-50 px-3 py-1.5 font-bold text-xs tracking-wide text-sky-950 rounded">${getSrc(sec.secId)}</div>
+          <table class="w-full border-collapse text-xs">
+            <thead>
+              <tr class="border-b border-slate-300 text-slate-600">
+                <th class="text-left py-2 pr-2 font-medium w-1/2">${getSrc('SCALE_PROMPT')}</th>
+                <th class="text-center py-2 px-1 w-[10%]">${getSrc('SCALE_1')}</th>
+                <th class="text-center py-2 px-1 w-[10%]">${getSrc('SCALE_2')}</th>
+                <th class="text-center py-2 px-1 w-[10%]">${getSrc('SCALE_3')}</th>
+                <th class="text-center py-2 px-1 w-[10%]">${getSrc('SCALE_4')}</th>
+                <th class="text-center py-2 px-1 w-[10%]">${getSrc('SCALE_5')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${sec.items.map(itObj => `
+                <tr class="border-b border-slate-200">
+                  <td class="py-2.5 pr-2 font-medium text-slate-800">${itObj.num}. ${stripLeadingNumber(getSrc(itObj.id))}</td>
+                  <td class="text-center py-2.5"><span class="inline-block w-4 h-4 border border-slate-500 rounded-sm"></span></td>
+                  <td class="text-center py-2.5"><span class="inline-block w-4 h-4 border border-slate-500 rounded-sm"></span></td>
+                  <td class="text-center py-2.5"><span class="inline-block w-4 h-4 border border-slate-500 rounded-sm"></span></td>
+                  <td class="text-center py-2.5"><span class="inline-block w-4 h-4 border border-slate-500 rounded-sm"></span></td>
+                  <td class="text-center py-2.5"><span class="inline-block w-4 h-4 border border-slate-500 rounded-sm"></span></td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+      `).join('')}
+    </div>
+  `;
+}
+
+function openOriginalPreviewModal() {
+  const body = document.getElementById('original-preview-modal-body');
+  if (body) body.innerHTML = buildOriginalSourceHTML();
+  openModal('original-preview-modal');
+}
+
 function switchSubmittedModalSection(sectionKey) {
   state.submittedModalSection = sectionKey === 'custom' ? 'custom' : 'backpaq';
   renderSubmittedModalContent();
